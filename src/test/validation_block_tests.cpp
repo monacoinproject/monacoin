@@ -12,10 +12,12 @@
 #include <random.h>
 #include <script/standard.h>
 #include <test/util/setup_common.h>
+#include <undo.h>
 #include <util/time.h>
 #include <validation.h>
 #include <validationinterface.h>
 
+#include <memory>
 #include <thread>
 
 static const std::vector<unsigned char> V_OP_TRUE{OP_TRUE};
@@ -359,4 +361,74 @@ BOOST_AUTO_TEST_CASE(mempool_locks_reorg)
         rpc_thread.join();
     }
 }
+
+/**
+ * The positions of blocks and undo data must not depend on which other files are
+ * open, nor on the bytes in the headers of the records.
+ *
+ * Every record here has a 0x0a byte (a newline) in its size, and one more file is
+ * open for each block, so that the block and undo files get other descriptors.
+ */
+BOOST_AUTO_TEST_CASE(positions_with_other_files_open)
+{
+    const unsigned int block_size = 0x0a0a;
+    const unsigned int undo_size = 0x0a;
+    const int spending_blocks = 40;
+
+    std::vector<CTransactionRef> coinbases;
+    std::vector<std::unique_ptr<FILE, int (*)(FILE*)>> other_files;
+    uint256 prev_hash = Params().GenesisBlock().GetHash();
+
+    for (int height = 1; height <= COINBASE_MATURITY + spending_blocks; ++height) {
+        auto block = Block(prev_hash);
+
+        // An output that anyone can spend. With a height below 64, no value and
+        // a script of 4 bytes, the undo data for spending it is 10 bytes.
+        CMutableTransaction coinbase(*block->vtx[0]);
+        coinbase.vout[0].scriptPubKey = CScript() << OP_NOP << OP_NOP << OP_NOP << OP_TRUE;
+        coinbase.vout[1].scriptPubKey.assign(1000, OP_TRUE);
+        block->vtx[0] = MakeTransactionRef(coinbase);
+
+        const bool spends = height > COINBASE_MATURITY;
+        if (spends) {
+            CMutableTransaction spend;
+            spend.vin.emplace_back(COutPoint(coinbases[height - COINBASE_MATURITY - 1]->GetHash(), 0));
+            spend.vout.emplace_back(0, CScript() << OP_TRUE);
+            block->vtx.push_back(MakeTransactionRef(spend));
+
+            other_files.emplace_back(fsbridge::fopen(GetDataDir() / strprintf("other%d", height), "wb"), fclose);
+            BOOST_REQUIRE(other_files.back() != nullptr);
+        }
+
+        // Pad the block to the wanted size.
+        FinalizeBlock(block);
+        coinbase = CMutableTransaction(*block->vtx[0]);
+        coinbase.vout[1].scriptPubKey.assign(1000 + block_size - GetSerializeSize(*block, CLIENT_VERSION), OP_TRUE);
+        block->vtx[0] = MakeTransactionRef(coinbase);
+        FinalizeBlock(block);
+        BOOST_REQUIRE_EQUAL(GetSerializeSize(*block, CLIENT_VERSION), block_size);
+
+        bool ignored;
+        BOOST_REQUIRE(ProcessNewBlock(Params(), block, true, true, &ignored));
+        coinbases.push_back(block->vtx[0]);
+        prev_hash = block->GetHash();
+
+        const CBlockIndex* pindex = WITH_LOCK(cs_main, return LookupBlockIndex(prev_hash));
+        BOOST_REQUIRE(pindex != nullptr);
+        BOOST_REQUIRE(WITH_LOCK(cs_main, return ::ChainActive().Tip()) == pindex);
+
+        CBlock block_read;
+        BOOST_CHECK_MESSAGE(ReadBlockFromDisk(block_read, pindex, Params().GetConsensus()),
+                            "cannot read the block with " << other_files.size() << " other files open");
+        BOOST_CHECK(block_read.GetHash() == prev_hash);
+
+        if (spends) {
+            CBlockUndo undo_read;
+            BOOST_CHECK_MESSAGE(UndoReadFromDisk(undo_read, pindex),
+                                "cannot read the undo data with " << other_files.size() << " other files open");
+            BOOST_CHECK_EQUAL(GetSerializeSize(undo_read, CLIENT_VERSION), undo_size);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

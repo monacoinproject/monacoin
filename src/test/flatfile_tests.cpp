@@ -141,10 +141,12 @@ BOOST_AUTO_TEST_CASE(flatfile_large_positions)
     {
         CAutoFile file(seq.Open(FlatFilePos(0, large_pos)), SER_DISK, CLIENT_VERSION);
         BOOST_REQUIRE(!file.IsNull());
-        BOOST_CHECK_EQUAL(FileTell64(file.Get()), int64_t(large_pos));
         file << LIMITED_STRING(line, 256);
-        BOOST_CHECK_EQUAL(FileTell64(file.Get()), int64_t(end_pos));
     }
+
+    // The data was written at the large position. Check this before flushing,
+    // which would also extend a file that is too short.
+    BOOST_CHECK_EQUAL(fs::file_size(seq.FileName(FlatFilePos(0, 0))), end_pos);
 
     // Finalizing the file truncates it at the given position.
     BOOST_CHECK(seq.Flush(FlatFilePos(0, end_pos), true));
