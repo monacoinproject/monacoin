@@ -1112,6 +1112,19 @@ bool GetTransaction(const uint256& hash, CTransactionRef& txOut, const Consensus
 // CBlock and CBlockIndex
 //
 
+/**
+ * Size of the header in front of each record in the block and undo files: the
+ * message start, and the size of the record.
+ *
+ * The position of a record is computed with it, instead of asking the C library
+ * for the position in the file. With mingw-w64 before 8.0.0, which the release
+ * builds use, _ftelli64() is linked into the program, and does not agree with
+ * msvcrt.dll about the layout of the table of open files. Depending on which
+ * other files are open, it takes a binary file for a text file, and counts each
+ * 0x0a byte of the header twice.
+ */
+static constexpr unsigned int BLOCK_SERIALIZATION_HEADER_SIZE = CMessageHeader::MESSAGE_START_SIZE + sizeof(unsigned int);
+
 static bool WriteBlockToDisk(const CBlock& block, FlatFilePos& pos, const CMessageHeader::MessageStartChars& messageStart)
 {
     // Open history file to append
@@ -1124,10 +1137,7 @@ static bool WriteBlockToDisk(const CBlock& block, FlatFilePos& pos, const CMessa
     fileout << messageStart << nSize;
 
     // Write block
-    int64_t fileOutPos = FileTell64(fileout.Get());
-    if (fileOutPos < 0)
-        return error("WriteBlockToDisk: ftell failed");
-    pos.nPos = fileOutPos;
+    pos.nPos += BLOCK_SERIALIZATION_HEADER_SIZE;
     fileout << block;
 
     return true;
@@ -1570,10 +1580,7 @@ static bool UndoWriteToDisk(const CBlockUndo& blockundo, FlatFilePos& pos, const
     fileout << messageStart << nSize;
 
     // Write undo data
-    int64_t fileOutPos = FileTell64(fileout.Get());
-    if (fileOutPos < 0)
-        return error("%s: ftell failed", __func__);
-    pos.nPos = fileOutPos;
+    pos.nPos += BLOCK_SERIALIZATION_HEADER_SIZE;
     fileout << blockundo;
 
     // calculate & write checksum

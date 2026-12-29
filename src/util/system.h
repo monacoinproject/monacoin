@@ -76,20 +76,6 @@ inline int FileSeek64(FILE* file, int64_t offset, int origin)
 #endif
 }
 
-/**
- * 64-bit-clean file positioning.
- *
- * The wrapper is necessary for Windows, because `long` is only 32 bits there,
- * even in 64-bit builds (LLP64).
- */
-inline int64_t FileTell64(FILE* file)
-{
-#if defined(WIN32)
-    return _ftelli64(file);
-#else
-    return std::ftell(file);
-#endif
-}
 bool RenameOver(fs::path src, fs::path dest);
 bool LockDirectory(const fs::path& directory, const std::string lockfile_name, bool probe_only=false);
 void UnlockDirectory(const fs::path& directory, const std::string& lockfile_name);
